@@ -58,7 +58,8 @@ def format_trial(report):
             f"확정 글자 수가 가장 적은 오행 중 하나를 골라, 함께 바꾸고 싶은 일상 습관을 이야기해 보세요."
         )}]},
         {"title": "색과 물건", "paragraphs": [{"text": (
-            f"{element_name}에 연결한 색은 {color}이에요. 이 색이나 {item}을 두 사람이 함께 정한 습관을 기억하는 표식으로 써 보세요."
+            f"{element_name}에 연결한 색은 {color}이에요. 이 색이나 ‘{item}’ 같은 물건을 보고 "
+            "둘이 정한 습관을 떠올려 보세요."
         )}]},
         {"title": "우리의 계절", "paragraphs": [
             {"text": f"월지가 가리키는 계절은 {a}님 {seasons[0]}, {b}님 {seasons[1]}이에요."},
