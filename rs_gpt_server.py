@@ -14,13 +14,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from rs_gpt import CHART_SYMBOLS, ROOT, PROFILES, ExperimentError, birth_payload, fixed_case, run_report, trial_focus
 from rs_gpt_budget import (
-    RENDER_SERVICE_ID, init_local_budget, local_budget, render_budget, verify_render_ledger,
+    RENDER_SERVICE_ID, init_local_budget,
 )
 from rs_local_report import compose_report
+from rs_round10_budget import round10_budget, verify_round10_ledger
 from rs_trial import format_trial, trial_match
 from server import match_inputs
 
-LOOPBACK = ("127.0.0.1", "localhost")
 ADMIN_PATH = "/rs-gpt/admin"
 ADMIN_API = "/api/rs-gpt/admin"
 READ_PATH = "/rs-gpt/read"
@@ -158,18 +158,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def live_blockers(self):
         blockers = []
-        if os.environ.get("RS_GPT_LIVE") != "1":
+        if os.environ.get("RS_GPT_ROUND10_LIVE") != "1":
             blockers.append("live_off")
-        if not os.environ.get("OPENAI_API_KEY", "").strip():
+        if not os.environ.get("RS_GPT_ROUND10_API_KEY", "").strip():
             blockers.append("provider_key_missing")
-        if os.environ.get("RENDER") == "true":
-            if os.environ.get("RENDER_SERVICE_ID") != RENDER_SERVICE_ID:
-                blockers.append("wrong_render_service")
-            if not os.environ.get("RS_GPT_BUDGET_DSN", "").strip():
-                blockers.append("render_ledger_missing")
-        elif (self.server.server_address[0] not in LOOPBACK
-              or not os.environ.get("RS_GPT_LOCAL_LEDGER")):
-            blockers.append("local_ledger_required")
+        if os.environ.get("RENDER") != "true" or os.environ.get("RENDER_SERVICE_ID") != RENDER_SERVICE_ID:
+            blockers.append("wrong_render_service")
+        if not os.environ.get("RS_GPT_BUDGET_DSN", "").strip():
+            blockers.append("render_ledger_missing")
         return blockers
 
     def admin_authorized(self):
@@ -177,11 +173,8 @@ class Handler(BaseHTTPRequestHandler):
         actual = self.headers.get("Authorization", "").encode("utf-8")
         return len(secret) >= 32 and hmac.compare_digest(actual, f"Bearer {secret}".encode())
 
-    def public_ready(self):
-        return os.environ.get("RS_GPT_PUBLIC") == "1" and not self.live_blockers()
-
     def trial_live_ready(self):
-        return os.environ.get("RS_GPT_TRIAL_LIVE") == "1" and self.public_ready()
+        return not self.live_blockers()
 
     def do_GET(self):
         if self.path in ("/", "/rs-gpt"):
@@ -195,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == READ_PATH:
             self.write_response(200, (ROOT / "rs_gpt_read.html").read_bytes(), "text/html")
         elif self.path == READ_API:
-            self.json_response(200, {"report_enabled": self.public_ready()})
+            self.json_response(200, {"report_enabled": False})
         elif self.path in ART_PATHS and (asset := ROOT / self.path.lstrip("/")).is_file():
             self.write_response(200, asset.read_bytes(), "image/png")
         elif self.path == ADMIN_API:
@@ -216,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(404, {"error": "페이지를 찾을 수 없습니다."})
             else:
                 try:
-                    self.json_response(200, verify_render_ledger())
+                    self.json_response(200, verify_round10_ledger())
                 except ExperimentError as exc:
                     self.json_response(exc.status, {"error": str(exc), "code": exc.code})
         elif self.path == EDITORIAL_SAMPLE_API:
@@ -263,15 +256,12 @@ class Handler(BaseHTTPRequestHandler):
                 trial = self.path == TRIAL_API
                 mode = data.get("mode", "preview" if trial else "live")
                 allowed = ("preview", "live")
-                if self.path == ADMIN_API or trial:
+                if self.path == ADMIN_API:
                     allowed += ("local",)
                 if mode not in allowed:
                     raise ValueError
                 if mode == "live":
-                    if self.path == ADMIN_API:
-                        ready = not self.live_blockers()
-                    else:
-                        ready = self.trial_live_ready() if trial else self.public_ready()
+                    ready = trial and self.trial_live_ready()
                     if not ready:
                         raise ExperimentError("disabled", "실시간 집필 설정이 준비되지 않았습니다.", 503)
                 a, gender_a, name_a = parse_person(data["a"])
@@ -292,7 +282,6 @@ class Handler(BaseHTTPRequestHandler):
                 if mode == "local":
                     result.update(compose_report(payload, couple))
                 elif mode == "live":
-                    budget = render_budget if os.environ.get("RENDER") == "true" else local_budget
                     if name_a == name_b:
                         payload["names"] = {"a": f"{name_a}(첫째)", "b": f"{name_b}(둘째)"}
                     payload["couple"] = {
@@ -306,11 +295,9 @@ class Handler(BaseHTTPRequestHandler):
                             "source_status": couple.get("source_status"),
                         } for beat in couple["story_beats"]
                     })
-                    if trial:
-                        payload["trial_focus"] = trial_focus(payload["facts"])
-                    capture = GROUNDING_DIAGNOSTIC.capture if self.path == ADMIN_API else None
-                    result.update(run_report("sol-62", "live", True, budget, payload,
-                                             on_grounding_failure=capture, personalized=True))
+                    payload["trial_focus"] = trial_focus(payload["facts"])
+                    result.update(run_report("sol-62", "live", True, round10_budget, payload,
+                                             round10=True))
                 if trial and mode != "preview":
                     result.update(format_trial(result))
             else:

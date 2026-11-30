@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from compatibility_v11 import BRANCH_ELEMENTS, RULES, STEM_ELEMENTS, analyze_pair, ten_god
 from compatibility_v12 import cross_chart, natal_context
@@ -589,7 +589,12 @@ def call_reservation(profile):
     return int(104_000 * (input_rate + 2.5) + MAX_OUTPUT_TOKENS * output_rate)
 
 
-def request_openai(payload, profile, key, budget=None, *, instructions=INSTRUCTIONS):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def request_openai(payload, profile, key, budget=None, *, instructions=INSTRUCTIONS, round10=False):
     body = {
         "model": profile["model"], "reasoning": {"effort": profile["effort"]},
         "service_tier": "default", "store": False, "max_output_tokens": MAX_OUTPUT_TOKENS,
@@ -602,8 +607,9 @@ def request_openai(payload, profile, key, budget=None, *, instructions=INSTRUCTI
         raise ExperimentError("input_limit", "계산 근거가 요청 한도를 초과했습니다.")
     request = Request("https://api.openai.com/v1/responses", raw,
                       {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    send = build_opener(NoRedirect()).open if round10 else urlopen
     try:
-        with budget(call_reservation(profile)) if budget else nullcontext(), urlopen(request, timeout=90) as response:
+        with budget(call_reservation(profile)) if budget else nullcontext(), send(request, timeout=90) as response:
             return json.loads(response.read(1_048_577))
     except HTTPError as exc:
         if exc.code == 429:
@@ -854,8 +860,30 @@ def edit_personalized(payload, profile, key, budget, metrics):
                    instructions + EDITOR_INSTRUCTIONS)
 
 
+def write_round10(payload, profile, key, budget, metrics):
+    groups = payload["trial_focus"]
+    data = {**payload, "relationship_focus": {
+        "primary_ids": groups[0]["ids"],
+        "secondary_ids": [ref for group in groups[1:] for ref in group["ids"]],
+    }}
+    guidance = (
+        INSTRUCTIONS + PERSONALIZED_INSTRUCTIONS + TRIAL_INSTRUCTIONS
+        + "\n최종 원고를 바로 쓰세요. 작품 소개는 2장 마지막 문단에만 넣으세요. "
+          "1장 5문단, 2장 8문단(작품 소개 포함), 3장 5문단으로 총 18문단을 쓰세요. "
+          "3장 소제목은 두 개의 열쇠, 조화 오행, 색과 물건, 우리의 계절 순서로 쓰세요."
+    )
+    response = request_openai(data, profile, key, budget, instructions=guidance, round10=True)
+    if not isinstance(response, dict):
+        raise ExperimentError("invalid_response", "OpenAI의 응답을 읽을 수 없습니다.")
+    metrics["usage"] = usage_metrics(response.get("usage"), profile)
+    metrics["response_model"] = response.get("model")
+    if metrics["usage"] is not None:
+        metrics["estimated_krw"] = round(metrics["usage"]["estimated_usd"] * 2000, 2)
+    return extract_report(response)
+
+
 def run_report(profile_id, mode, live_enabled=False, budget=None, payload=None, on_grounding_failure=None,
-               *, personalized=False):
+               *, personalized=False, round10=False):
     if not isinstance(profile_id, str) or profile_id not in PROFILES or mode not in ("mock", "live"):
         raise ExperimentError("input", "모델 설정과 실행 방식을 선택해 주세요.", 400)
     if payload is None:
@@ -870,7 +898,7 @@ def run_report(profile_id, mode, live_enabled=False, budget=None, payload=None, 
             reports = json.loads((ROOT / "rs_gpt_mock.json").read_text(encoding="utf-8"))
             manuscript = reports[profile_id]
         else:
-            key = os.environ.get("OPENAI_API_KEY")
+            key = os.environ.get("RS_GPT_ROUND10_API_KEY" if round10 else "OPENAI_API_KEY")
             if not live_enabled or not key:
                 raise ExperimentError("disabled", "이 서버에서 실호출을 사용할 수 없습니다.", 503)
             acquired = LIVE_SLOT.acquire(blocking=False)
@@ -878,13 +906,15 @@ def run_report(profile_id, mode, live_enabled=False, budget=None, payload=None, 
                 raise ExperimentError("busy", "다른 원고를 작성 중입니다. 잠시 뒤 다시 시도해 주세요.", 429)
             started = time.perf_counter()
             try:
-                if personalized:
+                if round10:
+                    manuscript, original = write_round10(payload, profile, key, budget, metrics)
+                elif personalized:
                     manuscript, original = edit_personalized(payload, profile, key, budget, metrics)
                 else:
                     response = request_openai(payload, profile, key, budget)
             finally:
                 metrics["latency_ms"] = round((time.perf_counter() - started) * 1000)
-            if not personalized:
+            if not personalized and not round10:
                 if not isinstance(response, dict):
                     raise ExperimentError("invalid_response", "OpenAI의 응답을 읽을 수 없습니다.")
                 metrics["usage"] = usage_metrics(response.get("usage"), profile)
@@ -892,8 +922,10 @@ def run_report(profile_id, mode, live_enabled=False, budget=None, payload=None, 
                     metrics["response_model"] = response["model"]
                 manuscript, original = extract_report(response)
         try:
-            if personalized:
+            if personalized or round10:
                 audit = validate_editorial(manuscript, payload, revised=True)
+                if round10 and [len(chapter["paragraphs"]) for chapter in manuscript["chapters"]] != [5, 8, 5]:
+                    raise GroundingError("structure", "round10_paragraph_count")
                 audit["checks"] += " · 소제목·분량·관계 도입 근거·반복 문장·미확정 안내 검사 통과"
             else:
                 audit = validate(manuscript, payload["facts"], payload.get("names"), payload.get("couple"))

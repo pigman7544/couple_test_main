@@ -16,7 +16,7 @@ from rs_gpt_budget import (
     local_budget, month_start, monthly_call_limit,
 )
 from matcher import DB
-from rs_gpt_server import DIAGNOSTIC_API, EDITORIAL_SAMPLE_API, READ_API, GroundingDiagnostic, Handler
+from rs_gpt_server import EDITORIAL_SAMPLE_API, READ_API, GroundingDiagnostic, Handler
 
 
 class ReviewManuscriptTests(unittest.TestCase):
@@ -231,84 +231,6 @@ class RsGptTests(unittest.TestCase):
         self.assertGreaterEqual(len(works), 5)
         provider.assert_not_called()
 
-    @patch("rs_gpt.request_openai", side_effect=AssertionError("provider called"))
-    def test_free_trial_advice_and_cards_use_confirmed_evidence(self, provider):
-        from rs_gpt import SENTENCE_END
-
-        yunha = {"name": "윤하", "date": "1985-01-11", "time": "16:00", "gender": "female"}
-        dohyeon = {"name": "도현", "date": "1992-04-30", "time": "01:00", "gender": "male"}
-        birth_pairs = [
-            (yunha, dohyeon),
-            ({**yunha, "time": ""}, {**dohyeon, "time": ""}),
-            ({**yunha, "name": "가람", "date": "2024-02-04", "time": "", "gender": "other"},
-             {**dohyeon, "name": "가람", "gender": ""}),
-            (dohyeon, yunha),
-            ({**yunha, "name": "백사전"}, {**dohyeon, "name": "백소정·허선"}),
-        ]
-
-        def post_trial(a, b, mode):
-            req = Request(self.origin + "/api/rs-gpt/try",
-                          json.dumps({"a": a, "b": b, "mode": mode}).encode(),
-                          {"Content-Type": "application/json"})
-            with urlopen(req, timeout=5) as response:
-                return json.load(response)
-
-        with urlopen(self.origin + "/try", timeout=5) as response:
-            self.assertIn("전체 리포트 무료로 읽기", response.read().decode())
-        for a, b in birth_pairs:
-            with self.subTest(a=a, b=b):
-                preview = post_trial(a, b, "preview")
-                full = post_trial(a, b, "local")
-                for key in ("art", "charts", "couple", "facts"):
-                    self.assertEqual(full[key], preview[key])
-                self.assertNotIn("chapters", preview)
-                first, second, third = full["chapters"]
-                story = second["paragraphs"][-1]
-                self.assertTrue(story["couple"])
-                self.assertIn(full["couple"]["name"], story["text"])
-                self.assertEqual(sum(bool(s.strip()) for s in SENTENCE_END.split(story["text"])), 3)
-                sections = third["sections"]
-                self.assertEqual([s["title"] for s in sections],
-                                 ["두 개의 열쇠", "조화 오행", "색과 물건", "우리의 계절"])
-                preceding = {ref for chapter in (first, second) for p in chapter["paragraphs"]
-                             if not p.get("couple") for ref in p["evidence_ids"]}
-                for section in sections:
-                    for p in section["paragraphs"]:
-                        self.assertTrue(set(p["evidence_ids"]) <= preceding)
-                        self.assertNotRegex(p["text"], r"글자가 가장 적|부족한 오행|오행을 보충")
-                if full["art"]:
-                    for path in full["art"].values():
-                        with urlopen(self.origin + path, timeout=5) as response:
-                            self.assertEqual(response.read(), (ROOT / path.lstrip("/")).read_bytes())
-                if a == yunha and b == dohyeon:
-                    body = second["paragraphs"][:-1]
-                    for ref, palace, month in (
-                        ("pair.육충.a.day.b.month", "a.palace", "b"),
-                        ("pair.육합.a.month.b.day", "b.palace", "a"),
-                    ):
-                        analysis = next(p for p in body if ref in p["evidence_ids"])
-                        self.assertIn(palace, analysis["evidence_ids"])
-                        self.assertIn(full["charts"][month]["month_command"]["principal_id"],
-                                      analysis["evidence_ids"])
-                        self.assertIn(ref, {key for p in sections[-1]["paragraphs"]
-                                            for key in p["evidence_ids"]})
-                    for owner in "ab":
-                        cross = next(p for p in body if f"{owner}.partner" in p["evidence_ids"]
-                                     and "배우자성" in p["text"])
-                        self.assertIn(f"pair.{owner}.reads.{'b' if owner == 'a' else 'a'}", cross["evidence_ids"])
-                    tool = " ".join(p["text"] for p in sections[2]["paragraphs"])
-                    self.assertIn("흰색", tool)
-                    self.assertIn("찻잔", tool)
-                    self.assertIn("손을 보태 주되", tool)
-                    self.assertIn("본인이 잔을 들 때까지 기다려", tool)
-                    self.assertNotRegex(tool, r"공유\s*(?:메모|일정)|알림")
-                    tool_refs = sections[2]["paragraphs"][0]["evidence_ids"]
-                    self.assertIn("pair.육충.a.day.b.month", tool_refs)
-                    self.assertIn("a.palace", tool_refs)
-                    self.assertNotIn("흰색 메모지", tool)
-                    self.assertTrue(full["art"])
-        provider.assert_not_called()
-
     def test_fixed_calculation(self):
         data, baseline = fixed_case()
         self.assertEqual([len(c["paragraphs"]) for c in baseline], [6, 12, 3])
@@ -342,173 +264,57 @@ class RsGptTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 403)
         provider.assert_not_called()
 
-    @patch("rs_gpt_server.render_budget")
-    @patch("rs_gpt.urlopen")
-    def test_render_identity_admin_and_failed_budget_block_upstream(self, provider, budget):
-        token = "test-admin-token-" * 3
-        config = {"RENDER": "true", "RENDER_SERVICE_ID": "srv-dc23purl550s7381llg0",
-                  "RS_GPT_LIVE": "1", "OPENAI_API_KEY": "mock-transport-key",
-                  "RS_GPT_ADMIN_TOKEN": token, "RS_GPT_BUDGET_DSN": "test-only"}
-        budget.side_effect = ExperimentError("budget_store", "unavailable", 503)
-        with patch.dict("os.environ", config):
-            for supplied in (None, "incorrect"):
-                with self.assertRaises(HTTPError) as error:
-                    self.post_admin(supplied)
-                self.assertEqual(error.exception.code, 403)
-            with patch.dict("os.environ", {"RENDER_SERVICE_ID": "wrong-service"}):
-                with self.assertRaises(HTTPError) as error:
-                    self.post_admin(token)
-                self.assertEqual(error.exception.code, 503)
-            budget.assert_not_called()
-            with self.assertRaises(HTTPError) as error:
-                self.post_admin(token)
-            self.assertEqual(json.load(error.exception)["code"], "budget_store")
-        budget.assert_called_once_with(call_reservation(PROFILES["sol-62"]), calls=2)
-        provider.assert_not_called()
+    @patch("rs_gpt.build_opener")
+    @patch("rs_gpt_server.round10_budget")
+    def test_round10_trial_only_and_reservation_precedes_dispatch(self, budget, opener):
+        from rs_gpt_server import TRIAL_API
 
-    @patch("rs_gpt.request_openai")
-    def test_trial_editor_requests_both_directions_and_rechecks_advice(self, provider):
-        from rs_gpt_server import TRIAL_API, parse_person
-        from rs_local_report import compose_report
-
-        people = {
+        births = {
             "a": {"name": "윤하", "date": "1985-01-11", "time": "16:00", "gender": "female"},
             "b": {"name": "도현", "date": "1992-04-30", "time": "01:00", "gender": "male"},
+            "mode": "live",
         }
-        (a, ga, na), (b, gb, nb) = (parse_person(p) for p in people.values())
-        data = birth_payload(a, b, {"a": ga, "b": gb})
-        data["names"] = {"a": na, "b": nb}
-        couple = next(entry for entry in DB if entry["id"] == "c06")
-        chapters = compose_report(data, couple)["chapters"]
-        for name, paragraph in zip((na, nb), chapters[0]["paragraphs"][1::2]):
-            paragraph["text"] = f"{name}님의 경우에는 " + paragraph["text"]
-        chapters[1]["paragraphs"][1]["heading"] = None
-        chapters[1]["paragraphs"][-1]["evidence_ids"].append("couple.story.2")
-        final = {"chapters": chapters}
-        draft = json.loads(json.dumps(final))
-        lost_ref = "pair.육합.a.month.b.day"
-        for paragraph in draft["chapters"][2]["paragraphs"]:
-            if lost_ref in paragraph["evidence_ids"]:
-                paragraph["evidence_ids"].remove(lost_ref)
-        provider.side_effect = [
-            {"status": "completed", "output": [{"type": "message", "content": [
-                {"type": "output_text", "text": json.dumps(candidate)}
-            ]}]} for candidate in (draft, final)
-        ]
-        request = Request(self.origin + TRIAL_API, json.dumps({**people, "mode": "live"}).encode(),
-                          {"Content-Type": "application/json"})
-        with (patch.dict("os.environ", {"OPENAI_API_KEY": "mock-trial-key", "RENDER": "false"}),
-              patch.object(Handler, "trial_live_ready", return_value=True),
-              patch("rs_gpt_server.local_budget", return_value=nullcontext())):
-            with urlopen(request, timeout=5) as response:
-                report = json.load(response)
-        self.assertEqual(report["match_audit"]["selected_id"], "c06")
-        self.assertEqual(len(report["chapters"][2]["sections"]), 4)
-        draft_request, edit_request = provider.call_args_list
-        sent = draft_request.args[0]
-        focus = sent["trial_focus"]
-        self.assertEqual([sent["facts"][g["ids"][0]]["kind"] for g in focus[:2]], ["육충", "육합"])
-        self.assertIn("반대 방향도 따로 읽고", draft_request.kwargs["instructions"])
-        failure = edit_request.args[0]["validation_failure"]
-        self.assertEqual((failure["rule"], failure["evidence_ids"]), ("trial_focus_continuity", [lost_ref]))
+        config = {"RENDER": "true", "RENDER_SERVICE_ID": RENDER_SERVICE_ID,
+                  "RS_GPT_ROUND10_LIVE": "1", "RS_GPT_ROUND10_API_KEY": "mock-key",
+                  "RS_GPT_BUDGET_DSN": "test-only", "RS_GPT_ADMIN_TOKEN": self.token}
 
-    @patch("rs_gpt.urlopen")
-    def test_responses_api_mock_transport_through_http(self, provider):
-        sample = json.loads((ROOT / "docs/rs-gpt-review/01-yunha-dohyeon.json").read_text(encoding="utf-8"))
-        manuscript = sample["report"]
-        for chapter, section_starts in zip(manuscript["chapters"], ({0, 2}, {0, 2, 5}, {0, 2, 4})):
-            for index, paragraph in enumerate(chapter["paragraphs"]):
-                if index not in section_starts:
-                    paragraph["heading"] = None
-        second = manuscript["chapters"][1]["paragraphs"]
-        advice = manuscript["chapters"][2]["paragraphs"]
-        second.append({**advice.pop(), "heading": None, "emphasize_lead": False})
-        for paragraph, heading in zip(advice, ("두 개의 열쇠", "조화 오행", "색과 물건", "우리의 계절")):
-            paragraph["heading"] = heading
-        advice.append({
-            "heading": None, "emphasize_lead": False,
-            "text": "대화가 끝나면 다시 살펴볼 때를 함께 정해 보세요. 그때에도 같은 조건이 중요한지 확인하고 다음 약속을 정하세요.",
-            "evidence_ids": ["pair.육충.a.month.b.day"],
-        })
-        draft = json.loads(json.dumps(manuscript))
-        incomplete = draft["chapters"][1]["paragraphs"][6]
-        incomplete["text"] = incomplete["text"].replace("윤하님의 연지 유(酉)", "유(酉)")
-        provider.return_value.__enter__.return_value.read.side_effect = [
-            json.dumps({
-                "status": "completed", "output": [{"type": "message", "content": [
-                    {"type": "output_text", "text": json.dumps(candidate)}
-                ]}], "usage": {"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 500},
-                               "output_tokens": 500},
-            }).encode() for candidate in (draft, manuscript)
-        ]
-        births = sample["inputs"]
+        def post(path):
+            req = Request(self.origin + path, json.dumps(births).encode(),
+                          {"Content-Type": "application/json", "Authorization": f"Bearer {self.token}"})
+            with self.assertRaises(HTTPError) as error:
+                urlopen(req, timeout=5)
+            return json.load(error.exception)["code"]
 
-        def post(mode):
-            return urlopen(Request(self.origin + READ_API, json.dumps({**births, "mode": mode}).encode(),
-                                   {"Content-Type": "application/json"}), timeout=5)
+        with patch.dict("os.environ", config, clear=True):
+            for path in (READ_API, "/api/rs-gpt/admin"):
+                self.assertEqual(post(path), "disabled")
+            with patch.dict("os.environ", {"RENDER_SERVICE_ID": "wrong"}):
+                self.assertEqual(post(TRIAL_API), "disabled")
+            budget.assert_not_called()
+            budget.side_effect = ExperimentError("budget", "budget", 429)
+            self.assertEqual(post(TRIAL_API), "budget")
+            opener.return_value.open.assert_not_called()
+            budget.side_effect = None
+            budget.return_value = nullcontext()
 
-        with TemporaryDirectory() as folder:
-            ledger = Path(folder) / "budget.sqlite"
-            init_local_budget(ledger)
-            with patch.dict("os.environ", {"RS_GPT_LIVE": "0", "RS_GPT_PUBLIC": "0",
-                                           "OPENAI_API_KEY": "mock-transport-key",
-                                           "RS_GPT_LOCAL_LEDGER": str(ledger)}):
-                with urlopen(self.origin + "/rs-gpt/read", timeout=5) as response:
-                    self.assertIn("GPT 전체 리포트 작성", response.read().decode())
-                with urlopen(self.origin + READ_API, timeout=5) as response:
-                    self.assertFalse(json.load(response)["report_enabled"])
-                with post("preview") as response:
-                    self.assertNotIn("chapters", json.load(response))
-                with self.assertRaises(HTTPError) as disabled:
-                    post("live")
-                self.assertEqual(disabled.exception.code, 503)
-                provider.assert_not_called()
-                with patch.object(Handler, "public_ready", return_value=True), post("live") as response:
-                    report = json.load(response)
-                with patch.object(Handler, "public_ready", return_value=True):
-                    with self.assertRaises(HTTPError) as error:
-                        post("live")
-                    self.assertEqual(error.exception.code, 429)
-            self.assertEqual(provider.call_count, 2)
-        request, editor_request = [call.args[0] for call in provider.call_args_list]
-        body = json.loads(request.data)
-        self.assertEqual(request.full_url, "https://api.openai.com/v1/responses")
-        self.assertFalse(body["store"])
-        self.assertTrue(body["text"]["format"]["strict"])
-        sent = json.loads(body["input"])
-        self.assertNotIn("1993-07-14", body["input"])
-        self.assertNotIn("1991-10-22", body["input"])
-        self.assertEqual(sent["names"], sample["payload"]["names"])
-        self.assertEqual({key: sent[key] for key in sample["payload"]}, sample["payload"])
-        self.assertNotIn("style_references", sent)
-        self.assertEqual(sent["relationship_focus"]["primary_ids"], ["pair.a.reads.b", "pair.b.reads.a"])
-        editor = json.loads(editor_request.data)
-        self.assertIn("두 번째 편집자", editor["instructions"])
-        self.assertEqual(json.loads(editor["input"])["validation_failure"]["rule"], "symbolic_relation_locations")
-        self.assertIn((ROOT / "rs_gpt_rules_v3.md").read_text(encoding="utf-8-sig"), body["instructions"])
-        chapter_three_rules = body["instructions"].split("## 3장 작품 커플 소개", 1)[1]
-        for rule in ("2~3문장", "couple.story_beats", "한 사건"):
-            self.assertIn(rule, chapter_three_rules)
-        paragraph_schema = body["text"]["format"]["schema"]["properties"]["chapters"]["items"]["properties"]["paragraphs"]["items"]
-        self.assertEqual(set(paragraph_schema["required"]),
-                         {"heading", "emphasize_lead", "text", "evidence_ids"})
-        for rule in ("막연한 칭찬", "이번 입력에 맞춰 새로 쓴다", "최대 2개"):
-            self.assertIn(rule, chapter_three_rules)
-        self.assertNotIn("서로를 아끼는 방식은 다르지만", body["instructions"])
-        for example in ("윤하", "도현", "엘리자베스"):
-            self.assertNotIn(example, body["instructions"])
-        selected = json.loads(body["input"])["couple"]
-        self.assertEqual(selected["id"], report["couple"]["id"])
-        self.assertTrue(selected["story_beats"])
-        self.assertEqual(body["model"], "gpt-6.2-sol")
-        self.assertEqual(body["max_output_tokens"], 5500)
-        self.assertEqual(report["charts"]["a"]["pillars"]["hour"], "癸巳")
-        self.assertIsNone(report["charts"]["b"]["pillars"]["hour"])
-        self.assertEqual(report["chapters"], manuscript["chapters"])
-        self.assertEqual(report["metrics"]["usage"]["estimated_usd"], 0.0121)
-        self.assertIsInstance(report["metrics"]["latency_ms"], int)
+            upstream = opener.return_value.open
+            upstream.return_value.__enter__.return_value.read.return_value = b'{"status":"incomplete"}'
+            for person in (births["a"], {"name": "해원", "date": "1992-03-18", "time": "", "gender": ""}):
+                births["a"] = person
+                self.assertEqual(post(TRIAL_API), "incomplete")
+            self.assertEqual(upstream.call_count, 2)
+            for invocation in upstream.call_args_list:
+                request = invocation.args[0]
+                body = json.loads(request.data)
+                self.assertEqual(request.full_url, "https://api.openai.com/v1/responses")
+                self.assertFalse(body["store"])
+                self.assertEqual(body["model"], "gpt-6.2-sol")
+                self.assertEqual(body["max_output_tokens"], 5500)
+                self.assertIn("총 18문단", body["instructions"])
+                self.assertIn("trial_focus", json.loads(body["input"]))
+                self.assertTrue(body["text"]["format"]["strict"])
 
-    @patch("rs_gpt_server.verify_render_ledger", return_value={
+    @patch("rs_gpt_server.verify_round10_ledger", return_value={
         "reservations": 1, "reserved_micro_usd": 343_000,
     })
     def test_ledger_check_requires_admin_and_works_with_live_disabled(self, verify):
@@ -538,17 +344,17 @@ class RsGptTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 403)
 
     @patch("rs_gpt_server.run_report")
-    @patch("rs_gpt_server.verify_render_ledger")
+    @patch("rs_gpt_server.verify_round10_ledger")
     def test_admin_readiness_reports_config_blockers_without_generation(self, ledger, report):
         address = self.origin + "/api/rs-gpt/admin"
         request = Request(address, headers={"Authorization": f"Bearer {self.token}"})
         config = {"RENDER": "true", "RENDER_SERVICE_ID": "srv-dc23purl550s7381llg0",
-                  "RS_GPT_ADMIN_TOKEN": self.token, "RS_GPT_LIVE": "1",
-                  "OPENAI_API_KEY": "test-key", "RS_GPT_BUDGET_DSN": "test-dsn"}
+                  "RS_GPT_ADMIN_TOKEN": self.token, "RS_GPT_ROUND10_LIVE": "1",
+                  "RS_GPT_ROUND10_API_KEY": "test-key", "RS_GPT_BUDGET_DSN": "test-dsn"}
         for changes, blockers in (
             ({}, []),
-            ({"RS_GPT_LIVE": "0"}, ["live_off"]),
-            ({"OPENAI_API_KEY": " "}, ["provider_key_missing"]),
+            ({"RS_GPT_ROUND10_LIVE": "0"}, ["live_off"]),
+            ({"RS_GPT_ROUND10_API_KEY": " "}, ["provider_key_missing"]),
             ({"RS_GPT_BUDGET_DSN": ""}, ["render_ledger_missing"]),
             ({"RENDER_SERVICE_ID": "another-service"}, ["wrong_render_service"]),
         ):
@@ -570,10 +376,9 @@ class RsGptTests(unittest.TestCase):
         report.assert_not_called()
 
     def test_admin_mixed_birth_times(self):
-        config = {"RS_GPT_LIVE": "1", "OPENAI_API_KEY": "mock-transport-key",
-                  "RS_GPT_ADMIN_TOKEN": self.token, "RS_GPT_LOCAL_LEDGER": "test-only"}
-        births = {**self.births, "a": {**self.births["a"], "date": "1992-03-19", "time": "09:17"}}
-        with patch.dict("os.environ", config), patch("rs_gpt_server.run_report", return_value={}):
+        config = {"RS_GPT_ADMIN_TOKEN": self.token}
+        births = {**self.births, "mode": "preview", "a": {**self.births["a"], "date": "1992-03-19", "time": "09:17"}}
+        with patch.dict("os.environ", config):
             with self.post_admin(self.token, births) as response:
                 data = json.load(response)
             self.assertIn("a.hour.stem", data["facts"])
@@ -845,58 +650,6 @@ class RsGptTests(unittest.TestCase):
                 check_claims(claim.replace(cross, "편재"), [cross_ref], [cross_ref], facts, people, {})
             with self.assertRaises(ExperimentError):
                 check_claims(claim.replace(stem, "甲"), [cross_ref], [cross_ref], facts, people, {})
-
-    @patch("rs_gpt.request_openai")
-    def test_failed_manuscript_is_only_available_to_admin(self, provider):
-        sample = json.loads((ROOT / "rs_gpt_mock.json").read_text(encoding="utf-8"))["sol-62"]
-        sample["chapters"][0]["title"] = "1장. 처음 만난 두 사람"
-        # Reach the evidence error before checking the remainder of this diagnostic fixture.
-        sample["chapters"][0]["paragraphs"] += [{"text": "", "evidence_ids": []}] * 2
-        sample["chapters"][0]["paragraphs"][0] = {
-            "text": "민준님의 일간과 연주에는 육충이 있습니다. <script>원고표식</script>",
-            "evidence_ids": ["a.day.stem"],
-        }
-        original = json.dumps(sample, ensure_ascii=False, indent=2)
-        provider.return_value = {"status": "completed", "output": [{"type": "message",
-                                 "content": [{"type": "output_text", "text": original}]}]}
-        config = {"RS_GPT_LIVE": "1", "OPENAI_API_KEY": "mock-transport-key",
-                  "RS_GPT_ADMIN_TOKEN": self.token, "RS_GPT_LOCAL_LEDGER": "test-only"}
-        address = self.origin + DIAGNOSTIC_API
-        authorized = Request(address, headers={"Authorization": f"Bearer {self.token}"})
-        diagnostic = GroundingDiagnostic()
-        with (patch.dict("os.environ", config),
-              patch("rs_gpt_server.GROUNDING_DIAGNOSTIC", diagnostic),
-              patch("rs_gpt_server.local_budget", return_value=nullcontext())):
-            with self.assertLogs("rs_gpt", "INFO") as logs, self.assertRaises(HTTPError) as error:
-                self.post_admin(self.token)
-            self.addCleanup(diagnostic.timer.cancel)
-            self.assertEqual(error.exception.code, 502)
-            self.assertEqual(set(json.load(error.exception)), {"error", "code", "metrics"})
-            log = "\n".join(logs.output)
-            self.assertIn("scoped_fact_mismatch", log)
-            for private in ("민준", "1992-03-18", "원고표식", "육충", "a.day.stem"):
-                self.assertNotIn(private, log)
-            for headers in ({}, {"Authorization": "Bearer incorrect"}):
-                with self.assertRaises(HTTPError) as denied:
-                    urlopen(Request(address, headers=headers), timeout=5)
-                self.assertEqual(denied.exception.code, 403)
-                self.assertNotIn("original", json.load(denied.exception))
-            with patch.dict("os.environ", {"RS_GPT_LIVE": "0"}):
-                with urlopen(authorized, timeout=5) as response:
-                    self.assertEqual(response.headers["Cache-Control"], "no-store")
-                    self.assertEqual(response.headers.get_content_type(), "application/json")
-                    report = json.load(response)
-            self.assertEqual(report["original"], original)
-            self.assertEqual(report["failure"]["excerpt"], "민준님의 일간과 연주에는 육충이 있습니다")
-            self.assertEqual(report["failure"]["category"], "evidence")
-            self.assertEqual(report["failure"]["evidence_ids"], ["a.day.stem"])
-            self.assertIn("a.day.stem", report["reference"]["facts"])
-            self.assertNotIn("1992-03-18", json.dumps(report))
-            with patch("rs_gpt_server.time.monotonic", return_value=diagnostic.deadline):
-                with self.assertRaises(HTTPError) as expired:
-                    urlopen(authorized, timeout=5)
-                self.assertEqual(expired.exception.code, 404)
-        self.assertEqual(provider.call_count, 2)
 
     def test_diagnostic_timer_deletes_without_a_read(self):
         diagnostic = GroundingDiagnostic()
