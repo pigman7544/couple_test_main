@@ -62,6 +62,16 @@ def round10_budget(request_reservation):
         raise ExperimentError("budget_store", "호출 한도를 확인할 수 없습니다.", 503) from None
 
 
+def require_block(expected_code, expected_status, check, *args):
+    try:
+        check(*args)
+    except ExperimentError as exc:
+        if (exc.code, exc.status) == (expected_code, expected_status):
+            return
+        raise
+    raise ExperimentError("budget_store", "발송 차단 검증에 실패했습니다.", 503)
+
+
 def verify_round10_ledger():
     import psycopg
 
@@ -69,8 +79,7 @@ def verify_round10_ledger():
         with connect_render_ledger() as db:
             lock(db)
             with connect_render_ledger() as other:
-                if other.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_ID,)).fetchone()[0]:
-                    raise ExperimentError("budget_store", "원장 잠금을 확인할 수 없습니다.", 503)
+                require_block("busy", 429, lock, other)
             with db.transaction(force_rollback=True):
                 excessive = db.execute("""
                     SELECT has_schema_privilege('rs_gpt_ledger', 'CREATE')
@@ -80,9 +89,21 @@ def verify_round10_ledger():
                 if excessive:
                     raise ExperimentError("budget_store", "원장 접속 권한을 확인해 주세요.", 503)
                 enabled, attempts, reserved = read_state(db)
-                db.execute("INSERT INTO rs_gpt_ledger.round10_reservations (micro_usd) VALUES (%s)",
-                           (RESERVATION_MICRO_USD,))
+                if not enabled:
+                    require_block("disabled", 503, check_allowance, enabled, attempts, reserved)
+                for _ in range(max(1, MAX_ATTEMPTS - attempts)):
+                    db.execute("INSERT INTO rs_gpt_ledger.round10_reservations (micro_usd) VALUES (%s)",
+                               (RESERVATION_MICRO_USD,))
+                _, test_attempts, test_reserved = read_state(db)
+                require_block("budget", 429, check_allowance, True, test_attempts, test_reserved)
+                # Fixed reservation rows reach the count limit before the amount limit.
+                # Keep the count below its limit to exercise the independent amount check.
+                over_budget = APP_BUDGET_KRW * 1_000_000 // FX_KRW_PER_USD
+                require_block("budget", 429, check_allowance, True, 1,
+                              over_budget - RESERVATION_MICRO_USD + 1)
             return {"enabled": enabled, "attempts": attempts, "reserved_micro_usd": reserved,
-                    "application_cap_krw": APP_BUDGET_KRW, "max_attempts": MAX_ATTEMPTS}
+                    "application_cap_krw": APP_BUDGET_KRW, "max_attempts": MAX_ATTEMPTS,
+                    "checks": {"concurrency": "busy", "kill_switch": None if enabled else "disabled",
+                               "attempt_limit": "budget", "amount_limit_simulated": "budget"}}
     except psycopg.Error:
         raise ExperimentError("budget_store", "호출 원장을 확인할 수 없습니다.", 503) from None
