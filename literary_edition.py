@@ -6,6 +6,7 @@ The birth-chart symbolism is an interpretive analogy, never a prediction.
 from individual_scenes import SCENES
 from character_connections import CONNECTIONS
 from story_report import relationship_style, STEM_NAME, elem, GEN, CTRL
+from editorial_followthrough import FOLLOWTHROUGH
 
 # Each archetype has its own moral tension, everyday conflict, and actionable ending.
 EDITION = {
@@ -127,9 +128,13 @@ def enrich(result,a,b,rel,couple):
         f'{right}의 일간은 **{STEM_NAME[sr["stem"]]}({sr["stem"]})**이에요. '
         f'{sr["desc"][0]}에 비유할 수 있어요. 가까운 사이에서는 {sr["desc"][2]}을 중요하게 여길 수 있어요. '
         f'{right_link}')
+    missing = [label for label, chart in (('당신', a), ('상대방', b)) if not chart.get('hour_pillar')]
+    if missing:
+        whose = '두 사람' if len(missing) == 2 else missing[0]
+        result['roles'] += f'\n\n{whose}의 출생 시각을 알 수 없어 시주는 계산에서 제외했어요.'
     result['story']=(f'**{central}**\n\n'
         f'◆ **이야기 속 두 사람**\n{origin}\n\n'
-        f'◆ **두 사람이 놓친 것**\n{tension}')
+        f'◆ **두 사람이 놓친 것 · 문학적 해설**\n{tension}')
     ea,eb=elem(a),elem(b)
     if ea==eb: dynamic='두 사람의 일간은 같은 오행이에요. 비슷한 언어로 이해하기 쉬울 수 있지만, 같은 고집이 부딪힐 수도 있어요.'
     elif GEN[ea]==eb or GEN[eb]==ea: dynamic='두 일간은 상생의 관계예요. 서로를 북돋는 이미지지만, 도움을 주는 역할이 한쪽에만 쏠리지 않는지 살펴봐요.'
@@ -140,7 +145,7 @@ def enrich(result,a,b,rel,couple):
         f'◆ **서로 다른 두 사람의 기준**\n{dynamic}')
     result['crisis']=(f'◆ **서로 좋아해도 의견이 다를 때**\n\n'
         f'◆ **작품에서 갈등이 생긴 이유**\n{source_tension}\n\n'
-        f'◆ **우리의 평범한 하루라면**\n{everyday}\n\n'
+        f'◆ **우리의 평범한 하루라면 · 가상 장면**\n{everyday}\n\n'
         f'**{tension}**')
     result['tip']=(f'◆ **비슷한 상황에서 해 볼 일**\n\n'
         f'◆ **첫 번째 선택 — 대화를 시작하기**\n{source_action}\n\n'
@@ -163,6 +168,21 @@ def enrich(result,a,b,rel,couple):
     from other_reports import AXIS_TEXT, ADVICE, LABELS
     from editorial_readings import READINGS
     result['story'] += '\n\n' + READINGS[cid]
+    if cid == 'c02':
+        result['story'] += (
+            "\n\n오작교에서 만나는 날이 정해져 있다는 사실은 두 사람에게 희망을 줘요. "
+            "그렇지만 언제든 은하수를 건널 수 있는 것은 아니어서 그날까지의 빈 시간을 어떻게 지낼지는 여전히 남아요. "
+            "이 이야기에서 칠석은 기다림을 끝내는 날이면서, 두 사람이 다음 만남까지 다시 각자의 생활로 돌아가는 날이기도 해요."
+            "\n\n오늘의 관계에서 연락이 뜸해졌다면, 먼저 무엇이 비어 있는지 서로 물어볼 수 있어요. "
+            "하루 중 상대에게 알려 주고 싶던 이야기를 나눌 틈이 없는 건지, 다음에 다시 만날 수 있다는 확신이 필요한 건지에 따라 반가운 답이 달라져요. "
+            "첫째라면 평소에 지나칠 법한 사진 한 장이나 짧은 음성으로도 하루를 나눌 수 있어요. "
+            "둘째라면 바쁜 이유를 설명하고 다음에 시간을 함께 확인할 수 있는 날을 알려 주는 편이 마음을 놓는 데 도움이 될 수 있어요."
+            "\n\n다시 만났을 때는 떨어져 있는 동안 두 사람이 서로에게 무엇을 해 주었는지 떠올려 보세요. "
+            "기억에 남은 연락 하나를 이야기하면 다음에 떨어져 지낼 때 이어 가고 싶은 것이 분명해져요. "
+            "같은 크기의 수고를 주고받기 어려운 주에는 각자가 무리 없이 이어 갈 수 있는 연락 방식부터 골라 보세요."
+        )
+    if cid in FOLLOWTHROUGH:
+        result['story'] += '\n\n' + FOLLOWTHROUGH[cid]
     from c06_report import band
     for key, axes in (('saju_a', ('attraction','security','growth')),
                       ('crisis', ('conflict','expression','autonomy'))):

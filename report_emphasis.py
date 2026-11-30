@@ -161,20 +161,27 @@ def emphasize_c06(value, section, cid='c06'):
     return '\n\n'.join(blocks)
 
 
-def add_body_emphasis(sections):
+def add_body_emphasis(sections, cid):
     """Keep the established bold spans and add a limited number of takeaways."""
     marked = []
     candidates = []
+    max_spans = 2 if cid in ("c06", "c11") else 1
+    used_phrases = {}
     blocks_by_field = {}
     for field, value in sections.items():
         blocks = value.split('\n\n')
         blocks_by_field[field] = blocks
         for index, block in enumerate(blocks):
             body = block.partition('\n')[2] if block.startswith(('◆ ', '#')) else block
-            marked.extend(re.findall(r'\*\*(.+?)\*\*', body))
+            spans = re.findall(r'\*\*(.+?)\*\*', body)
+            marked.extend(spans)
+            used_phrases.setdefault(field, set()).update(spans)
+            if field == "ending" or len(spans) >= max_spans:
+                continue
             for sentence in re.split(r'(?<=[.!?])\s+', body):
                 if ('**' in sentence or '\n' in sentence or not 16 <= len(sentence) <= 110
-                        or not sentence.endswith(('.', '요?', '죠?')) or sentence.startswith('※')):
+                        or not sentence.endswith(('.', '요?', '죠?')) or sentence.startswith('※')
+                        or re.search(r'[甲乙丙丁戊己庚辛壬癸]|일간|오행', sentence)):
                     continue
                 action = bool(re.search(r'(말해 |물어|정해 |확인|찾아|나눠|들어).*(보세요|주세요|해요|봐요)', sentence))
                 priority = (not action, field in ('roles', 'story', 'plot'))
@@ -183,7 +190,6 @@ def add_body_emphasis(sections):
     limit = max(1, (len(marked) + 1) // 2)
     original_size = sum(map(len, marked))
     remaining = max(25, original_size)
-    count = 0
     used = set()
     for _, field, index, sentence in sorted(candidates, key=lambda item: item[0]):
         if len(used) == limit or remaining < 5:
@@ -192,15 +198,14 @@ def add_body_emphasis(sections):
             continue
         # Reserve room for shorter emphasis in the other paragraphs.
         budget = remaining - (limit - len(used) - 1) * 6
-        if count < 2 and len(sentence) <= min(70, budget):
-            phrase = sentence
-            count += 1
-        else:
-            words = sentence.rstrip('.?!').split()
-            phrases = (' '.join(words[-n:]) for n in (3, 2) if len(words) >= n)
-            phrase = next((p for p in phrases if 5 <= len(p) <= min(25, budget)), '')
+        words = sentence.rstrip('.?!').split()
+        phrases = (sentence, *(' '.join(words[-n:]) for n in (3, 2) if len(words) >= n))
+        phrase = next((p for p in phrases if 5 <= len(p) <= min(32, budget)
+                       and len(p) < len(blocks_by_field[field][index])
+                       and p not in used_phrases[field]), '')
         if not phrase:
             continue
+        used_phrases[field].add(phrase)
         blocks = blocks_by_field[field]
         start = blocks[index].rfind(sentence) + sentence.rfind(phrase)
         blocks[index] = blocks[index][:start] + '**' + phrase + '**' + blocks[index][start+len(phrase):]

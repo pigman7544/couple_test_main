@@ -354,5 +354,6 @@ def make_report(a,b,rel,couple,story):
         if isinstance(result.get(key), str):
             result[key] = emphasize(result[key], couple['id'], key)
     fields = {key: result[key] for key in ('roles', 'story', 'saju_a', 'crisis', 'scene', 'tip', 'ending') if result.get(key)}
-    result.update(add_body_emphasis(fields))
+    if couple['id'] != 'c01':
+        result.update(add_body_emphasis(fields, couple['id']))
     return result

@@ -134,6 +134,8 @@ def combined_basis(label,x):
     first=(f"{label}의 일간 {STEM_NAME[day]}({day}){particle(STEM_NAME[day],'은','는')} {STEM_DESC[day][0]}에 비유할 수 있어요. "
            +f"{x['season']}의 월주 {month} 속 {center_name}{particle(center_name,'은','는')} {action}, {root} "
            +counterpoint+PROFILES[s['rule']][2])
+    if x['missing_hour']:
+        first += ' 출생 시각을 알 수 없어 시주는 계산에서 제외했어요.'
     # Explicit interacting flow, not four positional personality descriptions.
     if s['support_paths'] and s['rule']=='considered_response':
         path=s['support_paths'][0]; ns={n['id']:n for n in s['nodes']}
@@ -196,9 +198,7 @@ def person_text(label,x,role):
         events=('다아시는 제인의 마음을 자기 기준으로 판단해 빙리와 멀어지게 해요. 첫 청혼에서도 두 집안의 차이를 따지면서 자기 마음을 전하죠.',
                 '그는 엘리자베스의 뜻을 충분히 듣지 않은 채 자기 판단을 앞세워요. 하지만 청혼을 거절당한 뒤에는 태도를 돌아보고, 빙리에게 제인에 대한 판단이 틀렸다고 인정해요.')
     stem = STEM_NAME[x['pillars']['day_pillar'][0]]
-    trait = {'주관이 뚜렷함': '뚜렷한 주관', '표현이 솔직함': '솔직한 표현',
-             '사려 깊음': '사려 깊은 태도'}.get(first, first)
-    first_link = (f'{role}의 행동에서 **{trait}**{particle(trait, "이", "가")} 드러나요. '
+    first_link = (f'{role}의 행동에는 앞에서 짚은 성향인 ‘**{first}**’이 드러나요. '
                   f'{label}의 {stem} 일간과 다른 사주 글자에서도 이 성향을 살필 수 있어요. '
                   f'{connection[0]} 두 사람이 닮았다고 볼 수 있죠.')
     second_link = (f'{label}의 사주에서는 **{second}**도 살펴봤어요. '
