@@ -38,7 +38,7 @@ def profile(label, style, counts, explain=True):
         '앞의 비유와 꼭 같은 모습일 필요는 없어요. 먼저 챙겨 주고 싶은 날에도, 내 마음을 들어 주길 바라는 날이 있으니까요.\n\n'
         + intro +
         f'입력한 글자에서 자주 보이는 이미지는 {images}이에요. {scenes} '
-        '어떤 배려가 가장 반가운지 서로 물어보세요.'
+        '최근 상대에게 받은 배려 중 어느 것이 가장 반가웠는지 떠올려 보세요.'
     )
 
 def connection(a, b):

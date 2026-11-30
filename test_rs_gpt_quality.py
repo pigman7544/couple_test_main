@@ -5,7 +5,7 @@ import re
 import unittest
 
 from rs_gpt import (
-    ROOT, GroundingError, birth_payload, check_claims, relationship_focus, validate_editorial,
+    ROOT, GroundingError, birth_payload, check_claims, check_trial_focus, relationship_focus, trial_focus, validate_editorial,
 )
 
 
@@ -75,6 +75,27 @@ class ManuscriptQualityTests(unittest.TestCase):
                     self.assertNotEqual(wrong, failure["excerpt"])
                     with self.assertRaises(GroundingError):
                         check_claims(wrong, *args)
+
+    def test_trial_focus_preserves_both_directions_through_advice(self):
+        first = dict(year=1985, month=1, day=11, hour=16)
+        second = dict(year=1992, month=4, day=30, hour=1)
+        for a, b, kinds in ((first, second, ["육충", "육합"]), (second, first, ["육합", "육충"])):
+            with self.subTest(kinds=kinds):
+                facts = birth_payload(a, b, {})["facts"]
+                focus = trial_focus(facts)
+                self.assertEqual([facts[group["ids"][0]]["kind"] for group in focus[:2]], kinds)
+                refs = [ref for group in focus for ref in group["ids"]]
+                chapters = [
+                    {},
+                    {"paragraphs": [{"evidence_ids": refs}, {"evidence_ids": []}]},
+                    {"paragraphs": [{"evidence_ids": refs}]},
+                ]
+                check_trial_focus(chapters, focus)
+                missing = focus[1]["ids"][0]
+                chapters[2]["paragraphs"][0]["evidence_ids"] = [ref for ref in refs if ref != missing]
+                with self.assertRaises(GroundingError) as failure:
+                    check_trial_focus(chapters, focus)
+                self.assertEqual(failure.exception.diagnostic["evidence_ids"], [missing])
 
     def test_relationship_focus_across_birth_inputs(self):
         # Dates pin outcomes under the existing engine and avoid sampling bias

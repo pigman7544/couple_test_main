@@ -12,12 +12,12 @@ from datetime import date
 from unicodedata import category, normalize
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from rs_gpt import CHART_SYMBOLS, ROOT, PROFILES, ExperimentError, birth_payload, fixed_case, run_report
+from rs_gpt import CHART_SYMBOLS, ROOT, PROFILES, ExperimentError, birth_payload, fixed_case, run_report, trial_focus
 from rs_gpt_budget import (
     RENDER_SERVICE_ID, init_local_budget, local_budget, render_budget, verify_render_ledger,
 )
 from rs_local_report import compose_report
-from rs_trial import format_trial
+from rs_trial import format_trial, trial_match
 from server import match_inputs
 
 LOOPBACK = ("127.0.0.1", "localhost")
@@ -278,15 +278,17 @@ class Handler(BaseHTTPRequestHandler):
                 b, gender_b, name_b = parse_person(data["b"])
                 payload = birth_payload(a, b, {"a": gender_a, "b": gender_b})
                 payload["names"] = {"a": name_a, "b": name_b}
-                _, _, _, _, _, ranked, _ = match_inputs(data)
+                _, _, _, _, relation, ranked, _ = match_inputs(data)
                 couple = ranked[0][2]
                 if trial:
-                    couple = next(entry for _, couple_id, entry in ranked if couple_id.startswith("c"))
+                    couple, match_audit = trial_match(relation["vector"], ranked)
                 payload["couple"] = {key: couple[key] for key in ("id", "name", "work")}
                 art = VERIFIED_ART.get((couple["id"], couple["work"], couple["name"]))
                 if art and not all((ROOT / path.lstrip("/")).is_file() for path in art.values()):
                     art = None
                 result = {**payload, "art": art, "symbols": CHART_SYMBOLS}
+                if trial and mode != "preview":
+                    result["match_audit"] = match_audit
                 if mode == "local":
                     result.update(compose_report(payload, couple))
                 elif mode == "live":
@@ -304,6 +306,8 @@ class Handler(BaseHTTPRequestHandler):
                             "source_status": couple.get("source_status"),
                         } for beat in couple["story_beats"]
                     })
+                    if trial:
+                        payload["trial_focus"] = trial_focus(payload["facts"])
                     capture = GROUNDING_DIAGNOSTIC.capture if self.path == ADMIN_API else None
                     result.update(run_report("sol-62", "live", True, budget, payload,
                                              on_grounding_failure=capture, personalized=True))

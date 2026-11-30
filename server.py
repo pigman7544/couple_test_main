@@ -120,7 +120,11 @@ def compute(payload, unlock=False):
             'chapters': compatibility['report'],
         }
         return {'full_report':full,'couple':{'id':couple['id'],'name':couple['name'],'work':couple['work']},'has_art':art is not None,'art':art,'test_mode':True}
-    excerpt = full.get('plot', {}).get('body') or full.get('crisis') or full.get('story', '')
+    if couple['id'] == 'c11':
+        from c11_report import preview_scene
+        excerpt = preview_scene(a)
+    else:
+        excerpt = full.get('plot', {}).get('body') or full.get('crisis') or full.get('story', '')
     excerpt = re.sub(r'^◆ .*\n', '', excerpt.strip(), count=1).split('\n\n')[0].replace('**', '')
     if len(excerpt) > 95:
         excerpt = excerpt[:95].rsplit(' ', 1)[0] + '…'

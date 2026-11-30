@@ -196,7 +196,8 @@ class RsGptTests(unittest.TestCase):
                             if not request[owner]["time"]:
                                 self.assertFalse(any(ref.startswith(f"{owner}.hour.") for ref in p["evidence_ids"]))
                 couple = next(c for c in DB if c["id"] == data["couple"]["id"])
-                story = next(p["text"] for p in chapters[2]["paragraphs"] if couple["work"] in p["text"])
+                story = chapters[1]["paragraphs"][-1]["text"]
+                self.assertIn(couple["work"], story)
                 self.assertIn(couple["name"], story)
                 # Local prose paraphrases a curated event from the catalogue.
                 event_markers = {
@@ -219,13 +220,93 @@ class RsGptTests(unittest.TestCase):
                 if index == 5:
                     self.assertIn("month", charts["a"]["unresolved"])
                     self.assertFalse(any(ref.startswith("a.month.") for ref in facts))
-                    self.assertLess(lengths[0], 380)
+                    self.assertIn("계절의 지지는 보류", chapters[0]["paragraphs"][0]["text"])
+                    self.assertFalse(any(ref.startswith("a.month.") for p in chapters[0]["paragraphs"]
+                                         for ref in p["evidence_ids"]))
         self.assertEqual(len(signatures), 40)
         self.assertGreaterEqual(len(advice_signatures), 35)
         self.assertEqual(len(cross_roles), 10)
         self.assertEqual(len(palace_roles), 10)
         self.assertTrue({"육합", "육충"} <= relations)
         self.assertGreaterEqual(len(works), 5)
+        provider.assert_not_called()
+
+    @patch("rs_gpt.request_openai", side_effect=AssertionError("provider called"))
+    def test_free_trial_advice_and_cards_use_confirmed_evidence(self, provider):
+        from rs_gpt import SENTENCE_END
+
+        yunha = {"name": "윤하", "date": "1985-01-11", "time": "16:00", "gender": "female"}
+        dohyeon = {"name": "도현", "date": "1992-04-30", "time": "01:00", "gender": "male"}
+        birth_pairs = [
+            (yunha, dohyeon),
+            ({**yunha, "time": ""}, {**dohyeon, "time": ""}),
+            ({**yunha, "name": "가람", "date": "2024-02-04", "time": "", "gender": "other"},
+             {**dohyeon, "name": "가람", "gender": ""}),
+            (dohyeon, yunha),
+            ({**yunha, "name": "백사전"}, {**dohyeon, "name": "백소정·허선"}),
+        ]
+
+        def post_trial(a, b, mode):
+            req = Request(self.origin + "/api/rs-gpt/try",
+                          json.dumps({"a": a, "b": b, "mode": mode}).encode(),
+                          {"Content-Type": "application/json"})
+            with urlopen(req, timeout=5) as response:
+                return json.load(response)
+
+        with urlopen(self.origin + "/try", timeout=5) as response:
+            self.assertIn("전체 리포트 무료로 읽기", response.read().decode())
+        for a, b in birth_pairs:
+            with self.subTest(a=a, b=b):
+                preview = post_trial(a, b, "preview")
+                full = post_trial(a, b, "local")
+                for key in ("art", "charts", "couple", "facts"):
+                    self.assertEqual(full[key], preview[key])
+                self.assertNotIn("chapters", preview)
+                first, second, third = full["chapters"]
+                story = second["paragraphs"][-1]
+                self.assertTrue(story["couple"])
+                self.assertIn(full["couple"]["name"], story["text"])
+                self.assertEqual(sum(bool(s.strip()) for s in SENTENCE_END.split(story["text"])), 3)
+                sections = third["sections"]
+                self.assertEqual([s["title"] for s in sections],
+                                 ["두 개의 열쇠", "조화 오행", "색과 물건", "우리의 계절"])
+                preceding = {ref for chapter in (first, second) for p in chapter["paragraphs"]
+                             if not p.get("couple") for ref in p["evidence_ids"]}
+                for section in sections:
+                    for p in section["paragraphs"]:
+                        self.assertTrue(set(p["evidence_ids"]) <= preceding)
+                        self.assertNotRegex(p["text"], r"글자가 가장 적|부족한 오행|오행을 보충")
+                if full["art"]:
+                    for path in full["art"].values():
+                        with urlopen(self.origin + path, timeout=5) as response:
+                            self.assertEqual(response.read(), (ROOT / path.lstrip("/")).read_bytes())
+                if a == yunha and b == dohyeon:
+                    body = second["paragraphs"][:-1]
+                    for ref, palace, month in (
+                        ("pair.육충.a.day.b.month", "a.palace", "b"),
+                        ("pair.육합.a.month.b.day", "b.palace", "a"),
+                    ):
+                        analysis = next(p for p in body if ref in p["evidence_ids"])
+                        self.assertIn(palace, analysis["evidence_ids"])
+                        self.assertIn(full["charts"][month]["month_command"]["principal_id"],
+                                      analysis["evidence_ids"])
+                        self.assertIn(ref, {key for p in sections[-1]["paragraphs"]
+                                            for key in p["evidence_ids"]})
+                    for owner in "ab":
+                        cross = next(p for p in body if f"{owner}.partner" in p["evidence_ids"]
+                                     and "배우자성" in p["text"])
+                        self.assertIn(f"pair.{owner}.reads.{'b' if owner == 'a' else 'a'}", cross["evidence_ids"])
+                    tool = " ".join(p["text"] for p in sections[2]["paragraphs"])
+                    self.assertIn("흰색", tool)
+                    self.assertIn("찻잔", tool)
+                    self.assertIn("손을 보태 주되", tool)
+                    self.assertIn("본인이 잔을 들 때까지 기다려", tool)
+                    self.assertNotRegex(tool, r"공유\s*(?:메모|일정)|알림")
+                    tool_refs = sections[2]["paragraphs"][0]["evidence_ids"]
+                    self.assertIn("pair.육충.a.day.b.month", tool_refs)
+                    self.assertIn("a.palace", tool_refs)
+                    self.assertNotIn("흰색 메모지", tool)
+                    self.assertTrue(full["art"])
         provider.assert_not_called()
 
     def test_fixed_calculation(self):
@@ -285,6 +366,52 @@ class RsGptTests(unittest.TestCase):
         budget.assert_called_once_with(call_reservation(PROFILES["sol-62"]), calls=2)
         provider.assert_not_called()
 
+    @patch("rs_gpt.request_openai")
+    def test_trial_editor_requests_both_directions_and_rechecks_advice(self, provider):
+        from rs_gpt_server import TRIAL_API, parse_person
+        from rs_local_report import compose_report
+
+        people = {
+            "a": {"name": "윤하", "date": "1985-01-11", "time": "16:00", "gender": "female"},
+            "b": {"name": "도현", "date": "1992-04-30", "time": "01:00", "gender": "male"},
+        }
+        (a, ga, na), (b, gb, nb) = (parse_person(p) for p in people.values())
+        data = birth_payload(a, b, {"a": ga, "b": gb})
+        data["names"] = {"a": na, "b": nb}
+        couple = next(entry for entry in DB if entry["id"] == "c06")
+        chapters = compose_report(data, couple)["chapters"]
+        for name, paragraph in zip((na, nb), chapters[0]["paragraphs"][1::2]):
+            paragraph["text"] = f"{name}님의 경우에는 " + paragraph["text"]
+        chapters[1]["paragraphs"][1]["heading"] = None
+        chapters[1]["paragraphs"][-1]["evidence_ids"].append("couple.story.2")
+        final = {"chapters": chapters}
+        draft = json.loads(json.dumps(final))
+        lost_ref = "pair.육합.a.month.b.day"
+        for paragraph in draft["chapters"][2]["paragraphs"]:
+            if lost_ref in paragraph["evidence_ids"]:
+                paragraph["evidence_ids"].remove(lost_ref)
+        provider.side_effect = [
+            {"status": "completed", "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": json.dumps(candidate)}
+            ]}]} for candidate in (draft, final)
+        ]
+        request = Request(self.origin + TRIAL_API, json.dumps({**people, "mode": "live"}).encode(),
+                          {"Content-Type": "application/json"})
+        with (patch.dict("os.environ", {"OPENAI_API_KEY": "mock-trial-key", "RENDER": "false"}),
+              patch.object(Handler, "trial_live_ready", return_value=True),
+              patch("rs_gpt_server.local_budget", return_value=nullcontext())):
+            with urlopen(request, timeout=5) as response:
+                report = json.load(response)
+        self.assertEqual(report["match_audit"]["selected_id"], "c06")
+        self.assertEqual(len(report["chapters"][2]["sections"]), 4)
+        draft_request, edit_request = provider.call_args_list
+        sent = draft_request.args[0]
+        focus = sent["trial_focus"]
+        self.assertEqual([sent["facts"][g["ids"][0]]["kind"] for g in focus[:2]], ["육충", "육합"])
+        self.assertIn("반대 방향도 따로 읽고", draft_request.kwargs["instructions"])
+        failure = edit_request.args[0]["validation_failure"]
+        self.assertEqual((failure["rule"], failure["evidence_ids"]), ("trial_focus_continuity", [lost_ref]))
+
     @patch("rs_gpt.urlopen")
     def test_responses_api_mock_transport_through_http(self, provider):
         sample = json.loads((ROOT / "docs/rs-gpt-review/01-yunha-dohyeon.json").read_text(encoding="utf-8"))
@@ -293,7 +420,16 @@ class RsGptTests(unittest.TestCase):
             for index, paragraph in enumerate(chapter["paragraphs"]):
                 if index not in section_starts:
                     paragraph["heading"] = None
-        story = manuscript["chapters"][2]["paragraphs"][-1]
+        second = manuscript["chapters"][1]["paragraphs"]
+        advice = manuscript["chapters"][2]["paragraphs"]
+        second.append({**advice.pop(), "heading": None, "emphasize_lead": False})
+        for paragraph, heading in zip(advice, ("두 개의 열쇠", "조화 오행", "색과 물건", "우리의 계절")):
+            paragraph["heading"] = heading
+        advice.append({
+            "heading": None, "emphasize_lead": False,
+            "text": "대화가 끝나면 다시 살펴볼 때를 함께 정해 보세요. 그때에도 같은 조건이 중요한지 확인하고 다음 약속을 정하세요.",
+            "evidence_ids": ["pair.육충.a.month.b.day"],
+        })
         draft = json.loads(json.dumps(manuscript))
         incomplete = draft["chapters"][1]["paragraphs"][6]
         incomplete["text"] = incomplete["text"].replace("윤하님의 연지 유(酉)", "유(酉)")

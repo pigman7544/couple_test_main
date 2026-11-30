@@ -169,12 +169,22 @@ function paragraphs(parent, items, headings = true) {
   for (const item of items) {
     const block = item.couple ? append(parent, 'section', '', 'example') : parent;
     if (headings && item.heading) append(block, 'h3', item.heading);
-    const lead = item.emphasize_lead && item.text.match(/^.+?[.!?。！？](?=\s|$)/u);
-    const prose = append(block, 'p', lead ? '' : item.text);
+    const prose = append(block, 'p', '');
+    const lead = item.emphasize_lead && item.text.match(/^.+?[.?!](?=\s|$)/u)?.[0];
     if (lead) {
-      append(prose, 'strong', lead[0]);
-      prose.append(item.text.slice(lead[0].length));
+      append(prose, 'strong', lead);
+      prose.append(item.text.slice(lead.length));
+      continue;
     }
+    // Highlight the first two technical terms, keeping the running text selectable.
+    const terms = /(?:육합|육충|배우자궁|배우자성|편인|식신|편관|편재)/gu;
+    let end = 0;
+    for (const match of [...item.text.matchAll(terms)].slice(0, 2)) {
+      prose.append(item.text.slice(end, match.index));
+      append(prose, 'strong', match[0]);
+      end = match.index + match[0].length;
+    }
+    prose.append(item.text.slice(end));
   }
 }
 
