@@ -1,4 +1,5 @@
 """Run the comparison in its own process, independently of the product server."""
+import hashlib
 import hmac
 import json
 import logging
@@ -18,11 +19,12 @@ from rs_gpt_budget import (
 )
 from rs_local_report import compose_report
 from rs_round10_budget import round10_budget, verify_round10_ledger
-from rs_trial import format_trial, trial_match
+from rs_trial import trial_match
 from server import match_inputs
 
 ADMIN_PATH = "/rs-gpt/admin"
 ADMIN_API = "/api/rs-gpt/admin"
+ADMIN_ONCE_API = ADMIN_API + "/round10-once"
 READ_PATH = "/rs-gpt/read"
 READ_API = "/api/rs-gpt/read"
 TRIAL_PATH = "/try"
@@ -158,8 +160,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def live_blockers(self):
         blockers = []
-        if os.environ.get("RS_GPT_ROUND10_LIVE") != "1":
-            blockers.append("live_off")
+        if os.environ.get("RS_GPT_ROUND10_LIVE") == "1":
+            blockers.append("public_live_configured")
+        if not re.fullmatch(r"[0-9a-f]{64}", os.environ.get("RS_GPT_ROUND10_ONCE_SHA256", "")):
+            blockers.append("one_time_grant_missing")
         if not os.environ.get("RS_GPT_ROUND10_API_KEY", "").strip():
             blockers.append("provider_key_missing")
         if os.environ.get("RENDER") != "true" or os.environ.get("RENDER_SERVICE_ID") != RENDER_SERVICE_ID:
@@ -173,8 +177,11 @@ class Handler(BaseHTTPRequestHandler):
         actual = self.headers.get("Authorization", "").encode("utf-8")
         return len(secret) >= 32 and hmac.compare_digest(actual, f"Bearer {secret}".encode())
 
-    def trial_live_ready(self):
-        return not self.live_blockers()
+    def one_time_authorized(self):
+        expected = os.environ.get("RS_GPT_ROUND10_ONCE_SHA256", "")
+        actual = self.headers.get("X-RS-GPT-Once", "")
+        return bool(re.fullmatch(r"[0-9a-f]{64}", actual)
+                    and hmac.compare_digest(hashlib.sha256(actual.encode("ascii")).hexdigest(), expected))
 
     def do_GET(self):
         if self.path in ("/", "/rs-gpt"):
@@ -182,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == TRIAL_PATH:
             self.write_response(200, (ROOT / "rs_trial.html").read_bytes(), "text/html")
         elif self.path == TRIAL_API:
-            self.json_response(200, {"gpt_enabled": self.trial_live_ready()})
+            self.json_response(200, {"gpt_enabled": False})
         elif self.path == ADMIN_PATH:
             self.write_response(200, (ROOT / "rs_gpt_admin.html").read_bytes(), "text/html")
         elif self.path == READ_PATH:
@@ -236,12 +243,15 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(404, {"error": "페이지를 찾을 수 없습니다."})
 
     def do_POST(self):
-        if self.path not in ("/api/rs-gpt", ADMIN_API, READ_API, TRIAL_API):
+        if self.path not in ("/api/rs-gpt", ADMIN_API, READ_API, TRIAL_API, ADMIN_ONCE_API):
             self.json_response(404, {"error": "페이지를 찾을 수 없습니다."})
             return
         try:
-            if self.path == ADMIN_API and not self.admin_authorized():
+            if self.path in (ADMIN_API, ADMIN_ONCE_API) and not self.admin_authorized():
                 raise ExperimentError("forbidden", "관리자 인증이 필요합니다.", 403)
+            one_time = self.path == ADMIN_ONCE_API
+            if one_time and not self.one_time_authorized():
+                raise ExperimentError("forbidden", "일회용 집필 권한이 필요합니다.", 403)
             if self.headers.get_content_type() != "application/json":
                 raise ValueError
             size = int(self.headers.get("Content-Length", 0))
@@ -250,19 +260,20 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError
-            if self.path in (ADMIN_API, READ_API, TRIAL_API):
+            if self.path in (ADMIN_API, READ_API, TRIAL_API, ADMIN_ONCE_API):
                 if set(data) - {"a", "b", "mode"} or not {"a", "b"} <= set(data):
                     raise ValueError
-                trial = self.path == TRIAL_API
-                mode = data.get("mode", "preview" if trial else "live")
+                trial = self.path in (TRIAL_API, ADMIN_ONCE_API)
+                mode = data.get("mode", "preview" if self.path == TRIAL_API else "live")
                 allowed = ("preview", "live")
                 if self.path == ADMIN_API:
                     allowed += ("local",)
                 if mode not in allowed:
                     raise ValueError
+                if one_time and mode != "live":
+                    raise ValueError
                 if mode == "live":
-                    ready = trial and self.trial_live_ready()
-                    if not ready:
+                    if not one_time or self.live_blockers():
                         raise ExperimentError("disabled", "실시간 집필 설정이 준비되지 않았습니다.", 503)
                 a, gender_a, name_a = parse_person(data["a"])
                 b, gender_b, name_b = parse_person(data["b"])
@@ -297,9 +308,8 @@ class Handler(BaseHTTPRequestHandler):
                     })
                     payload["trial_focus"] = trial_focus(payload["facts"])
                     result.update(run_report("sol-62", "live", True, round10_budget, payload,
+                                             on_grounding_failure=GROUNDING_DIAGNOSTIC.capture,
                                              round10=True))
-                if trial and mode != "preview":
-                    result.update(format_trial(result))
             else:
                 if set(data) != {"profile", "mode"}:
                     raise ValueError

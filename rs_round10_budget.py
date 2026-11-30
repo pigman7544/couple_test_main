@@ -41,7 +41,7 @@ def round10_budget(request_reservation):
     import psycopg
 
     if (os.environ.get("RENDER") != "true" or os.environ.get("RENDER_SERVICE_ID") != RENDER_SERVICE_ID
-            or os.environ.get("RS_GPT_ROUND10_LIVE") != "1"):
+            or os.environ.get("RS_GPT_ROUND10_LIVE") == "1"):
         raise ExperimentError("disabled", "실험 서버의 실시간 집필이 중지되었습니다.", 503)
     if not 0 < request_reservation <= RESERVATION_MICRO_USD:
         raise ExperimentError("budget", "요청 비용을 안전하게 예약할 수 없습니다.", 503)
@@ -49,6 +49,13 @@ def round10_budget(request_reservation):
         with connect_render_ledger() as db:
             lock(db)
             check_allowance(*read_state(db))
+            db.execute("SET LOCAL synchronous_commit = on")
+            claimed = db.execute("""
+                INSERT INTO rs_gpt_ledger.round10_once (singleton) VALUES (true)
+                ON CONFLICT (singleton) DO NOTHING RETURNING singleton
+            """).fetchone()
+            if claimed is None:
+                raise ExperimentError("consumed", "일회용 집필 권한을 이미 사용했습니다.", 409)
             db.execute("INSERT INTO rs_gpt_ledger.round10_reservations (micro_usd) VALUES (%s)",
                        (RESERVATION_MICRO_USD,))
             db.commit()
@@ -85,10 +92,19 @@ def verify_round10_ledger():
                     SELECT has_schema_privilege('rs_gpt_ledger', 'CREATE')
                        OR has_table_privilege('rs_gpt_ledger.round10_reservations', 'UPDATE, DELETE, TRUNCATE')
                        OR has_table_privilege('rs_gpt_ledger.round10_control', 'INSERT, UPDATE, DELETE, TRUNCATE')
+                       OR has_table_privilege('rs_gpt_ledger.round10_once', 'DELETE, TRUNCATE, TRIGGER')
+                       OR has_any_column_privilege('rs_gpt_ledger.round10_once', 'UPDATE')
                 """).fetchone()[0]
                 if excessive:
                     raise ExperimentError("budget_store", "원장 접속 권한을 확인해 주세요.", 503)
                 enabled, attempts, reserved = read_state(db)
+                consumed = db.execute(
+                    "SELECT EXISTS (SELECT singleton FROM rs_gpt_ledger.round10_once)"
+                ).fetchone()[0]
+                if not consumed:
+                    db.execute(
+                        "INSERT INTO rs_gpt_ledger.round10_once (singleton) VALUES (true)"
+                    )
                 if not enabled:
                     require_block("disabled", 503, check_allowance, enabled, attempts, reserved)
                 for _ in range(max(1, MAX_ATTEMPTS - attempts)):
@@ -102,6 +118,7 @@ def verify_round10_ledger():
                 require_block("budget", 429, check_allowance, True, 1,
                               over_budget - RESERVATION_MICRO_USD + 1)
             return {"enabled": enabled, "attempts": attempts, "reserved_micro_usd": reserved,
+                    "one_time_consumed": consumed,
                     "application_cap_krw": APP_BUDGET_KRW, "max_attempts": MAX_ATTEMPTS,
                     "checks": {"concurrency": "busy", "kill_switch": None if enabled else "disabled",
                                "attempt_limit": "budget", "amount_limit_simulated": "budget"}}

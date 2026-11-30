@@ -25,7 +25,7 @@ class Round10BudgetTests(unittest.TestCase):
         events = []
         db.commit.side_effect = lambda: events.append("commit")
         db.execute.return_value.fetchone.return_value = (True,)
-        env = {"RENDER": "true", "RENDER_SERVICE_ID": RENDER_SERVICE_ID, "RS_GPT_ROUND10_LIVE": "1"}
+        env = {"RENDER": "true", "RENDER_SERVICE_ID": RENDER_SERVICE_ID, "RS_GPT_ROUND10_LIVE": "0"}
         psycopg = SimpleNamespace(Error=type("DatabaseError", (Exception,), {}))
         with (patch.dict(os.environ, env, clear=True), patch.dict(sys.modules, {"psycopg": psycopg}),
               patch("rs_round10_budget.connect_render_ledger", store),

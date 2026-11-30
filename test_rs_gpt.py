@@ -266,33 +266,45 @@ class RsGptTests(unittest.TestCase):
 
     @patch("rs_gpt.build_opener")
     @patch("rs_gpt_server.round10_budget")
-    def test_round10_trial_only_and_reservation_precedes_dispatch(self, budget, opener):
-        from rs_gpt_server import TRIAL_API
+    def test_round10_admin_once_and_reservation_precedes_dispatch(self, budget, opener):
+        from hashlib import sha256
+        from rs_gpt_server import ADMIN_ONCE_API, TRIAL_API
 
+        once = 'a' * 64
         births = {
             "a": {"name": "윤하", "date": "1985-01-11", "time": "16:00", "gender": "female"},
             "b": {"name": "도현", "date": "1992-04-30", "time": "01:00", "gender": "male"},
             "mode": "live",
         }
         config = {"RENDER": "true", "RENDER_SERVICE_ID": RENDER_SERVICE_ID,
-                  "RS_GPT_ROUND10_LIVE": "1", "RS_GPT_ROUND10_API_KEY": "mock-key",
+                  "RS_GPT_ROUND10_LIVE": "0", "RS_GPT_ROUND10_API_KEY": "mock-key",
+                  "RS_GPT_ROUND10_ONCE_SHA256": sha256(once.encode()).hexdigest(),
                   "RS_GPT_BUDGET_DSN": "test-only", "RS_GPT_ADMIN_TOKEN": self.token}
 
-        def post(path):
-            req = Request(self.origin + path, json.dumps(births).encode(),
-                          {"Content-Type": "application/json", "Authorization": f"Bearer {self.token}"})
+        def post(path, admin=None, grant=None):
+            headers = {"Content-Type": "application/json"}
+            if admin:
+                headers["Authorization"] = f"Bearer {admin}"
+            if grant:
+                headers["X-RS-GPT-Once"] = grant
+            req = Request(self.origin + path, json.dumps(births).encode(), headers)
             with self.assertRaises(HTTPError) as error:
                 urlopen(req, timeout=5)
             return json.load(error.exception)["code"]
 
         with patch.dict("os.environ", config, clear=True):
-            for path in (READ_API, "/api/rs-gpt/admin"):
-                self.assertEqual(post(path), "disabled")
+            for path in (READ_API, "/api/rs-gpt/admin", TRIAL_API):
+                self.assertEqual(post(path, self.token, once), "disabled")
+            self.assertEqual(post(ADMIN_ONCE_API, grant=once), "forbidden")
+            self.assertEqual(post(ADMIN_ONCE_API, self.token, 'b' * 64), "forbidden")
+            with patch.dict("os.environ", {"RS_GPT_ROUND10_LIVE": "1"}):
+                self.assertEqual(post(TRIAL_API, self.token, once), "disabled")
+                self.assertEqual(post(ADMIN_ONCE_API, self.token, once), "disabled")
             with patch.dict("os.environ", {"RENDER_SERVICE_ID": "wrong"}):
-                self.assertEqual(post(TRIAL_API), "disabled")
+                self.assertEqual(post(ADMIN_ONCE_API, self.token, once), "disabled")
             budget.assert_not_called()
             budget.side_effect = ExperimentError("budget", "budget", 429)
-            self.assertEqual(post(TRIAL_API), "budget")
+            self.assertEqual(post(ADMIN_ONCE_API, self.token, once), "budget")
             opener.return_value.open.assert_not_called()
             budget.side_effect = None
             budget.return_value = nullcontext()
@@ -301,7 +313,7 @@ class RsGptTests(unittest.TestCase):
             upstream.return_value.__enter__.return_value.read.return_value = b'{"status":"incomplete"}'
             for person in (births["a"], {"name": "해원", "date": "1992-03-18", "time": "", "gender": ""}):
                 births["a"] = person
-                self.assertEqual(post(TRIAL_API), "incomplete")
+                self.assertEqual(post(ADMIN_ONCE_API, self.token, once), "incomplete")
             self.assertEqual(upstream.call_count, 2)
             for invocation in upstream.call_args_list:
                 request = invocation.args[0]
@@ -349,11 +361,13 @@ class RsGptTests(unittest.TestCase):
         address = self.origin + "/api/rs-gpt/admin"
         request = Request(address, headers={"Authorization": f"Bearer {self.token}"})
         config = {"RENDER": "true", "RENDER_SERVICE_ID": "srv-dc23purl550s7381llg0",
-                  "RS_GPT_ADMIN_TOKEN": self.token, "RS_GPT_ROUND10_LIVE": "1",
+                  "RS_GPT_ADMIN_TOKEN": self.token, "RS_GPT_ROUND10_LIVE": "0",
+                  "RS_GPT_ROUND10_ONCE_SHA256": "a" * 64,
                   "RS_GPT_ROUND10_API_KEY": "test-key", "RS_GPT_BUDGET_DSN": "test-dsn"}
         for changes, blockers in (
             ({}, []),
-            ({"RS_GPT_ROUND10_LIVE": "0"}, ["live_off"]),
+            ({"RS_GPT_ROUND10_LIVE": "1"}, ["public_live_configured"]),
+            ({"RS_GPT_ROUND10_ONCE_SHA256": ""}, ["one_time_grant_missing"]),
             ({"RS_GPT_ROUND10_API_KEY": " "}, ["provider_key_missing"]),
             ({"RS_GPT_BUDGET_DSN": ""}, ["render_ledger_missing"]),
             ({"RENDER_SERVICE_ID": "another-service"}, ["wrong_render_service"]),
